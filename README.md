@@ -39,4 +39,24 @@ Swagger 在[网关 /docs](http://localhost:18526/docs)与[后端 /docs](http://l
 
 周记先核对每周每渠道齐全。只要一个渠道断货，就把该周从有效暴露时钟中剔除。保留真实的零销量周。对每个正需求周，以 0.2 指数平滑销量和正需求周间距，再用 `(1−α/2)×销量水平÷间距` 修正 Croston 的偏差。至少需要 6 周完整数据和 3 个正需求周。测算和签批保留独立记录，同一或更旧窗口的再次签批会被拒绝。库存可售册数是印次登记时的输入，样例用于单次重印决策。
 
+## 每周一批与跨卷仲裁
+
+印厂每周一只接一卷重印。签批不再只看被提交的那一卷，而是在签批事务内汇总本周所有 `ready` 且未签单的测算卷（迁移 `140_press_batches.sql` 增加 `press_batches`，`week_start` 唯一、`purchase_code` 即原单编号）：
+
+- 晚一周缺册增量：按 `weekly_rate ×（交期 + 覆盖周 + 1）` 与 `weekly_rate ×（交期 + 覆盖周）` 分别取整需求，对照 `on_hand` 求短缺之差 `delay_extra_shortage`。
+- 本周交货 `开机日 + lead_weeks×7` 晚于 `rights_until` 的卷直接不排（`excluded_rights`，原有签批校验同样拒绝）。
+- 可印卷按缺册增量降序中签；增量相同时“只剩本周可印”（本周交货在授权内、顺延一周即超期）优先，再按卷号稳定排序。
+- 决策单 `decision`（随批次持久化并在签批响应中返回）逐卷写明指标、排名与处置：`selected`、`deferred_next_week`（可顺延）、`blocked_rights`（错过本周即越过版权期限，不再排）、`excluded_rights`。
+
+接口（均在 `/api` 下，签批类需 `reviewer`）：
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /press-batches/plan?week_start=2026-12-07` | 返回本周仲裁决策单：每卷晚一周缺册增量、两个交货日、版权窗口、排名、中签卷与各卷去向 |
+| `POST /forecasts/{forecast_code}/press-order` | 原签批入口；现按周仲裁门禁签发：提交卷不是本周中签卷时返回 409 并附完整决策单；同周已有批次返回 409 |
+| `POST /press-batches` | 周批次签批，请求体同 `PrintAuthorization`（可带 `forecast_code`）；省略 `forecast_code` 时由接口直接挑中签卷，印量仍须满足补短、起印数与整包 |
+| `GET /press-batches?week_start=` / `GET /press-batches/{purchase_code}` | 查询已签周批次及其决策单（任意登录角色） |
+
+并发与重试：同周签批在事务内取 `pg_advisory_xact_lock`（按周一日期）串行化，叠加 `press_batches.week_start` 唯一约束，两位编辑同时提交也只落一个批次；同一 `purchase_code` 的原单重试直接回原批次（HTTP 200、`replayed=true`），不新增订单或批次，同单号改挂另一测算则返回 409。
+
 Worker 作业详情由录入员和复核员查看。宿主运行 API 与 worker 时，两者需共用可读写的 `/var/lib/workbench`。Compose 为该目录创建命名卷。

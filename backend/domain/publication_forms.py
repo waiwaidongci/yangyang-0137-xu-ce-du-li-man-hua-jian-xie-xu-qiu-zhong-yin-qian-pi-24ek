@@ -1,5 +1,6 @@
 from datetime import date
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -45,3 +46,14 @@ class PrintAuthorization(BaseModel):
     copies: Annotated[int, Field(ge=1, le=2000000)]
     rights_ref: Code
     proof_ref: Code
+
+
+class WeeklyBatchSheet(PrintAuthorization):
+    """周批次签批单：与原签批单同口径，另可显式指定周起始日与被提交的测算。
+
+    ``forecast_code`` 缺省时由签批接口按仲裁规则从本周已测算卷中直接挑选
+    中签卷；提供时则要求该测算正是仲裁中签卷，否则返回 409 并附决策单。
+    """
+
+    week_start: date | None = None
+    forecast_code: UUID | None = None
